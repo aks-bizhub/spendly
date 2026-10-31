@@ -492,7 +492,17 @@
 
     <!-- BUDGET -->
     <div id="vBud" style="display:none">
-      <div class="sec">Monthly Budget vs Spent</div>
+      <!-- Budget controls -->
+      <div style="display:flex;gap:6px;align-items:center;margin:10px 0 6px">
+        <button class="dvbtn" onclick="shiftBudgetMonth(-1)" style="flex:none;width:44px">◀</button>
+        <select id="budMonthSel" class="inp" style="margin-bottom:0;flex:1" onchange="renderBudGrid()"></select>
+        <button class="dvbtn" onclick="shiftBudgetMonth(1)" style="flex:none;width:44px">▶</button>
+      </div>
+      <div style="display:flex;gap:8px;margin:0 0 6px">
+        <button class="dvbtn on" id="budViewM" onclick="setBudView('month')" style="flex:1">Month</button>
+        <button class="dvbtn"    id="budViewFY" onclick="setBudView('fy')" style="flex:1">FY</button>
+      </div>
+      <div id="budFYInfo" style="display:none;font-size:11px;color:var(--mt);margin-bottom:8px;padding:0 2px"></div>
       <div class="bgrid" id="budGrid"></div>
     </div>
   </div>
@@ -720,6 +730,7 @@
     <div class="mview" id="mv3">
       <div class="sec" style="margin-top:0">Web App URL</div>
       <input class="inp" id="urlField" style="font-size:12px"/>
+      <div id="backendVer" style="font-size:11px;color:var(--mt);margin:-6px 0 12px"></div>
       <button class="sbtn" onclick="saveUrl()" style="margin-bottom:14px">Update URL</button>
       <div class="sec">Danger Zone</div>
       <button onclick="disconnect()" style="width:100%;background:rgba(255,69,69,.12);border:1px solid rgba(255,69,69,.3);border-radius:14px;padding:15px;font-family:'Syne',sans-serif;font-size:14px;font-weight:700;color:var(--rd);cursor:pointer">Disconnect & Reset</button>
@@ -883,13 +894,18 @@
 // ══════════════════════════════════════
 let URL_ = localStorage.getItem('spendly_url') || '';
 let S = { categories:{}, payments:[], budgets:{}, transactions:[], parties:[], investments:[] };
+// S.budgets = { 'YYYY-MM': { category: amount } } — month-specific budgets
 let newPayType = 'bank';    // account type for add-payment form
 let editPayAccType = 'bank'; // account type for edit-payment form
 let trfType = 'bank';       // transfer type
 let txType = 'expense', filterCat = 'all', curTab = 'dash';
 let newMajType = 'expense', editMajType = 'expense';
 let editMajorOld = '', editSubMajor = '', editSubOld = '', editPayId = '';
-const _now = new Date(); let dashPeriod = _now.getFullYear()+'-'+String(_now.getMonth()+1).padStart(2,'0'), dashView = 'cat', dashType = 'expense', activeDayKey = null, customFrom = '', customTo = '';
+const _now = new Date();
+let budgetMonth = _now.getFullYear()+'-'+String(_now.getMonth()+1).padStart(2,'0');
+let budgetView = 'month';
+const _cm = budgetMonth; // current month alias
+let dashPeriod = _now.getFullYear()+'-'+String(_now.getMonth()+1).padStart(2,'0'), dashView = 'cat', dashType = 'expense', activeDayKey = null, customFrom = '', customTo = '';
 let expandedCards = new Set();
 let toastT;
 
@@ -973,10 +989,70 @@ async function API(params) {
 function applyData(d) {
   S.categories   = d.categories  || {};
   S.payments     = d.payments    || [];
-  S.budgets      = d.budgets     || {};
   S.transactions = (d.transactions || []).sort((a,b) => b.id - a.id);
   S.parties      = d.parties     || [];
   S.investments  = d.investments  || [];
+  S.ver          = d.ver || '';
+  // Normalise budgets: migrate legacy flat { cat:amount } → base month '2000-01'
+  // so they are always inherited but never override a month-specific entry
+  const raw = d.budgets || {};
+  S.budgets = {};
+  const BASE = '2000-01'; // treated as "base/default" — always inherited
+  Object.keys(raw).forEach(k => {
+    if (k.match(/^\d{4}-\d{2}$/)) {
+      S.budgets[k] = raw[k]; // already month-keyed
+    } else if (typeof raw[k] === 'number') {
+      // Legacy flat entry — store under base month
+      if (!S.budgets[BASE]) S.budgets[BASE] = {};
+      S.budgets[BASE][k] = raw[k];
+    }
+  });
+}
+
+// Get budget for a category in a given month (YYYY-MM), falling back to nearest previous month
+function getBudgetForMonth(cat, month) {
+  // If this month explicitly has this category set, use it
+  if (S.budgets[month] && S.budgets[month][cat] !== undefined) {
+    return S.budgets[month][cat] || 0;
+  }
+  // Fall back to nearest previous month that has this category (inheritance)
+  const months = Object.keys(S.budgets)
+    .filter(k => k.match(/^\d{4}-\d{2}$/) && k < month)
+    .sort().reverse();
+  for (const m of months) {
+    if (S.budgets[m] && S.budgets[m][cat] !== undefined) return S.budgets[m][cat] || 0;
+  }
+  // Legacy flat format fallback
+  if (typeof S.budgets[cat] === 'number') return S.budgets[cat];
+  return 0;
+}
+
+// Returns true if a category has an explicit budget for this month (not inherited)
+function isExplicitBudget(cat, month) {
+  return S.budgets[month] && S.budgets[month][cat] !== undefined;
+}
+
+// Returns which month a budget is inherited from
+function inheritedFrom(cat, month) {
+  const months = Object.keys(S.budgets)
+    .filter(k => k.match(/^\d{4}-\d{2}$/) && k < month)
+    .sort().reverse();
+  for (const m of months) {
+    if (S.budgets[m] && S.budgets[m][cat] !== undefined) {
+      if (m === '2000-01') return 'base budget';
+      const [yr, mo] = m.split('-');
+      return new Date(parseInt(yr), parseInt(mo)-1, 1).toLocaleString('en-IN', {month:'short', year:'2-digit'});
+    }
+  }
+  return null;
+}
+
+// Get all budgets for a month (merged with fallback from previous months)
+function getBudgetsForMonth(month) {
+  const expCats = Object.keys(S.categories).filter(m => (S.categories[m]?.type||'expense')==='expense');
+  const result = {};
+  expCats.forEach(cat => { result[cat] = getBudgetForMonth(cat, month); });
+  return result;
 }
 
 async function syncAll() {
@@ -1080,29 +1156,227 @@ function renderTxList() {
   }).join('');
 }
 
+function initBudgetMonthSel() {
+  const sel = document.getElementById('budMonthSel');
+  if (!sel) return;
+  const now = new Date();
+  const keyOf = function(d) { return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0'); };
+  const curKey = keyOf(now);
+  const months = new Set();
+  for (let i = -6; i < 24; i++) months.add(keyOf(new Date(now.getFullYear(), now.getMonth() - i, 1)));
+  months.add(budgetMonth);
+  Object.keys(S.budgets).filter(k => k.match(/^\d{4}-\d{2}$/) && k !== '2000-01').forEach(m => months.add(m));
+  const sorted = Array.from(months).sort().reverse();
+  sel.innerHTML = sorted.map(m => {
+    const parts = m.split('-');
+    const lbl = new Date(parseInt(parts[0]), parseInt(parts[1])-1, 1).toLocaleString('en-IN', {month:'long', year:'numeric'});
+    const tag = m === curKey ? ' · this month' : m > curKey ? ' · upcoming' : '';
+    return '<option value="' + m + '">' + lbl + tag + '</option>';
+  }).join('');
+  sel.value = budgetMonth;
+}
+
+function shiftBudgetMonth(delta) {
+  const parts = budgetMonth.split('-').map(Number);
+  const d = new Date(parts[0], parts[1] - 1 + delta, 1);
+  budgetMonth = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0');
+  initBudgetMonthSel();
+  renderBudGrid();
+}
+
+function setBudView(v) {
+  budgetView = v;
+  document.getElementById('budViewM').className  = 'dvbtn' + (v==='month'?' on':'');
+  document.getElementById('budViewFY').className = 'dvbtn' + (v==='fy'   ?' on':'');
+  renderBudGrid();
+}
+
+function budSummaryCard(label, totalBud, totalUsed, catCount) {
+  if (!(totalBud > 0)) {
+    return '<div class="inv-summary" style="background:var(--s1);border:1px solid var(--b)">'
+      + '<div style="font-size:12px;color:var(--mt)">No budget set for ' + label + ' yet</div></div>';
+  }
+  const pct   = (totalUsed / totalBud) * 100;
+  const left  = totalBud - totalUsed;
+  const over  = totalUsed > totalBud;
+  const warn  = !over && pct >= 80;
+  const col   = over ? '#ff5252' : warn ? '#ffbe3d' : '#3ddc84';
+  const bc    = over ? 'bov' : warn ? 'bwn' : 'bok';
+  return '<div style="background:linear-gradient(135deg,#140d2e,#0d1a2e);border:1px solid rgba(108,99,255,.25);border-radius:18px;padding:14px 16px;margin-bottom:12px">'
+    + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">'
+      + '<div style="font-size:10px;text-transform:uppercase;letter-spacing:1.4px;color:var(--mt)">Total Budget · ' + label + '</div>'
+      + '<div style="font-size:10px;color:var(--mt)">' + catCount + ' categor' + (catCount === 1 ? 'y' : 'ies') + '</div>'
+    + '</div>'
+    + '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:10px">'
+      + '<div><div style="font-size:9px;color:var(--mt);margin-bottom:2px">BUDGET</div><div style="font-family:Syne,sans-serif;font-size:14px;font-weight:800">₹' + fmt(totalBud) + '</div></div>'
+      + '<div><div style="font-size:9px;color:var(--mt);margin-bottom:2px">SPENT</div><div style="font-family:Syne,sans-serif;font-size:14px;font-weight:800;color:' + col + '">₹' + fmt(totalUsed) + '</div></div>'
+      + '<div><div style="font-size:9px;color:var(--mt);margin-bottom:2px">' + (over ? 'OVER BY' : 'REMAINING') + '</div><div style="font-family:Syne,sans-serif;font-size:14px;font-weight:800;color:' + col + '">₹' + fmt(Math.abs(left)) + '</div></div>'
+    + '</div>'
+    + '<div class="barbg"><div class="barf ' + bc + '" style="width:' + Math.min(pct, 100) + '%"></div></div>'
+    + '<div style="font-size:11px;color:' + col + ';margin-top:6px;font-weight:600">' + pct.toFixed(1) + '% utilised</div>'
+  + '</div>';
+}
+
 function renderBudGrid() {
-  const expMajors = Object.keys(S.categories).filter(m => (S.categories[m]?.type || 'expense') === 'expense');
+  // Read selected month FIRST (before re-initialising selector)
+  const selEl = document.getElementById('budMonthSel');
+  if (selEl && selEl.value) budgetMonth = selEl.value;
+  initBudgetMonthSel(); // repopulate options without resetting selection
+
+  const expMajors = Object.keys(S.categories).filter(m => (S.categories[m]?.type||'expense')==='expense');
   const el = document.getElementById('budGrid');
-  if (!expMajors.length) { el.innerHTML = `<div class="empty"><div class="empty-ico">📊</div><div class="empty-nm">No categories yet</div></div>`; return; }
+  if (!expMajors.length) {
+    el.innerHTML = '<div class="empty"><div class="empty-ico">📊</div><div class="empty-nm">No categories yet</div></div>';
+    return;
+  }
+
+  if (budgetView === 'fy') {
+    renderBudGridFY(expMajors, el);
+    return;
+  }
+
+  // ── Month view ──
+  const [yr, mo] = budgetMonth.split('-').map(Number);
   const spent = {};
-  S.transactions.filter(t => t.type === 'expense' && inMonth(t.date))
-    .forEach(t => { spent[t.majorCategory] = (spent[t.majorCategory] || 0) + t.amount; });
-  el.innerHTML = expMajors.map(m => {
-    const bud = S.budgets[m] || 0, use = spent[m] || 0;
-    const pct = bud > 0 ? Math.min((use / bud) * 100, 100) : 0;
-    const over = bud > 0 && use > bud, warn = bud > 0 && !over && pct >= 80;
-    const bc = over ? 'bov' : warn ? 'bwn' : 'bok';
+  S.transactions
+    .filter(t => t.type==='expense' && new Date(t.date).getFullYear()===yr && new Date(t.date).getMonth()+1===mo)
+    .forEach(t => { spent[t.majorCategory] = (spent[t.majorCategory]||0) + t.amount; });
+
+  const budgets = getBudgetsForMonth(budgetMonth);
+
+  const monthLbl = new Date(yr, mo-1, 1).toLocaleString('en-IN', {month:'long', year:'numeric'});
+  const hasBudgetsThisMonth = S.budgets[budgetMonth] !== undefined;
+  const prevMonthKey = (function(){
+    const d = new Date(yr, mo-2, 1);
+    return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
+  })();
+  const hasPrevMonth = Object.keys(S.budgets).some(k => k.match(/^\d{4}-\d{2}$/) && k <= prevMonthKey && Object.keys(S.budgets[k]||{}).length > 0);
+
+  const curKeyNow = _now.getFullYear() + '-' + String(_now.getMonth()+1).padStart(2,'0');
+  const monthTag  = budgetMonth < curKeyNow ? ' · past month' : budgetMonth > curKeyNow ? ' · upcoming' : '';
+
+  // Header row with copy button
+  let headerHtml = '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">'
+    + '<div style="font-size:12px;color:var(--mt)">'
+      + (hasBudgetsThisMonth ? '✅ Custom budget for ' + monthLbl : '⬆️ Inherited from previous month') + monthTag
+    + '</div>'
+    + (hasPrevMonth && !hasBudgetsThisMonth
+        ? '<button onclick="copyBudgetFromPrev()" style="background:var(--ac);border:none;border-radius:9px;padding:6px 12px;font-size:11px;font-weight:700;font-family:Syne,sans-serif;color:#fff;cursor:pointer">Copy & Edit</button>'
+        : '')
+    + '</div>';
+
+  const budCats  = expMajors.filter(m => (budgets[m] || 0) > 0);
+  const totalBud = budCats.reduce((a, m) => a + (budgets[m] || 0), 0);
+  const totalUse = budCats.reduce((a, m) => a + (spent[m] || 0), 0);
+  const summaryHtml = budSummaryCard(monthLbl, totalBud, totalUse, budCats.length);
+
+  el.innerHTML = headerHtml + summaryHtml + expMajors.map(m => {
+    const bud  = budgets[m] || 0;
+    const use  = spent[m] || 0;
+    const pct  = bud > 0 ? Math.min((use/bud)*100, 100) : 0;
+    const over = bud > 0 && use > bud;
+    const warn = bud > 0 && !over && pct >= 80;
+    const bc   = over ? 'bov' : warn ? 'bwn' : 'bok';
+    const cat  = S.categories[m];
+    const inherited = !isExplicitBudget(m, budgetMonth) ? inheritedFrom(m, budgetMonth) : null;
+    return '<div class="bi">'
+      + '<div class="bitop">'
+        + '<div style="display:flex;flex-direction:column">'
+          + '<div class="binm">' + (cat?.icon||'📦') + ' ' + m + '</div>'
+          + (inherited ? '<div style="font-size:9px;color:var(--mt);margin-top:1px">↑ from ' + inherited + '</div>' : '')
+        + '</div>'
+        + '<div class="binum"><b class="' + (over?'cr':warn?'cy':'') + '">₹' + fmt(use) + '</b>'
+          + (bud ? ' / ₹'+fmt(bud) : '<span style="color:var(--mt)"> No limit</span>') + '</div>'
+      + '</div>'
+      + (bud ? '<div class="barbg"><div class="barf ' + bc + '" style="width:' + pct + '%"></div></div>' : '')
+      + (over ? '<div class="balert ov">🚨 Over by ₹' + fmt(use-bud) + '</div>' : '')
+      + (warn ? '<div class="balert wn">⚠️ ' + Math.round(pct) + '% used</div>' : '')
+      + '</div>';
+  }).join('')
+  + '<div class="sec">Set / Edit Budget for ' + monthLbl + '</div>'
+  + '<div style="background:var(--s1);border:1px solid var(--b);border-radius:16px;padding:14px 16px;margin-bottom:8px">'
+    + expMajors.map(m => {
+        const cur = budgets[m] || 0;
+        const explicit = isExplicitBudget(m, budgetMonth);
+        return '<div class="budrow">'
+          + '<div style="flex:1;min-width:0">'
+            + '<div class="budlbl">' + (S.categories[m]?.icon||'📦') + ' ' + m + '</div>'
+            + (!explicit ? '<div style="font-size:9px;color:var(--ac);margin-top:1px">inherited</div>' : '')
+          + '</div>'
+          + '<input class="inp" type="number" inputmode="decimal" data-cat="' + esc(m) + '" value="' + (cur||'') + '" placeholder="₹ Limit" style="margin-bottom:0;width:130px"/>'
+          + '</div>';
+      }).join('')
+  + '</div>'
+  + '<label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mt);margin:2px 2px 12px"><input type="checkbox" id="budCarry" style="width:16px;height:16px"/> Also apply to following months (otherwise this month only)</label>'
+  + '<button class="sbtn" onclick="saveMonthBudgets()">💾 Save for ' + new Date(yr, mo-1, 1).toLocaleString('en-IN',{month:'long', year:'numeric'}) + '</button>'
+  + '<div style="height:110px"></div>';
+}
+
+function renderBudGridFY(expMajors, el) {
+  const now = new Date();
+  // Indian FY: Apr to Mar
+  const fyStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const fyMonths = [];
+  for (let i = 0; i < 12; i++) {
+    const d = new Date(fyStart, 3 + i, 1); // Apr = month 3
+    fyMonths.push(d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0'));
+  }
+  const fyLbl = 'FY ' + fyStart + '-' + String(fyStart+1).slice(2);
+  document.getElementById('budFYInfo').textContent = fyLbl + ' (Apr ' + fyStart + ' – Mar ' + (fyStart+1) + ')';
+  document.getElementById('budFYInfo').style.display = 'block';
+
+  // Total spent per category per FY month
+  const spentByMonth = {};
+  S.transactions.filter(t => t.type==='expense').forEach(t => {
+    const d = new Date(t.date);
+    const mk = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
+    if (!fyMonths.includes(mk)) return;
+    if (!spentByMonth[t.majorCategory]) spentByMonth[t.majorCategory] = {};
+    spentByMonth[t.majorCategory][mk] = (spentByMonth[t.majorCategory][mk]||0) + t.amount;
+  });
+
+  let fyBud = 0, fyUse = 0;
+  const fyBudCats = new Set();
+  expMajors.forEach(m => {
+    fyMonths.forEach(mk => {
+      const b = getBudgetForMonth(m, mk);
+      if (b > 0) {
+        fyBud += b;
+        fyUse += (spentByMonth[m] && spentByMonth[m][mk]) || 0;
+        fyBudCats.add(m);
+      }
+    });
+  });
+
+  let html = budSummaryCard(fyLbl, fyBud, fyUse, fyBudCats.size)
+    + '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:11px">'
+    + '<thead><tr><th style="text-align:left;padding:6px 4px;color:var(--mt)">Category</th>'
+    + fyMonths.map(m => {
+        const [,mo] = m.split('-');
+        return '<th style="padding:6px 4px;color:var(--mt);min-width:52px">' + new Date(0,parseInt(mo)-1).toLocaleString('en-IN',{month:'short'}) + '</th>';
+      }).join('')
+    + '<th style="padding:6px 4px;color:var(--mt)">Total</th></tr></thead><tbody>';
+
+  expMajors.forEach(m => {
     const cat = S.categories[m];
-    return `<div class="bi">
-      <div class="bitop">
-        <div class="binm">${cat?.icon||'📦'} ${m}</div>
-        <div class="binum"><b class="${over?'cr':warn?'cy':''}">${use?'₹'+fmt(use):'₹0'}</b>${bud ? ' / ₹'+fmt(bud) : '<span style="color:var(--mt)"> No limit</span>'}</div>
-      </div>
-      ${bud ? `<div class="barbg"><div class="barf ${bc}" style="width:${pct}%"></div></div>` : ''}
-      ${over ? '<div class="balert ov">🚨 Over by ₹' + fmt(use-bud) + '</div>' : ''}
-      ${warn ? '<div class="balert wn">⚠️ ' + Math.round(pct) + '% used</div>' : ''}
-    </div>`;
-  }).join('') + '<div style="height:110px"></div>';
+    const monthData = spentByMonth[m] || {};
+    const total = Object.values(monthData).reduce((a,v)=>a+v,0);
+    html += '<tr style="border-top:1px solid var(--b)">'
+      + '<td style="padding:7px 4px;font-weight:600">' + (cat?.icon||'📦') + ' ' + m + '</td>'
+      + fyMonths.map(mk => {
+          const spent = monthData[mk] || 0;
+          const bud = getBudgetForMonth(m, mk);
+          const over = bud > 0 && spent > bud;
+          const col = over ? 'var(--rd)' : spent > 0 ? 'var(--tx)' : 'var(--mt)';
+          return '<td style="padding:7px 4px;text-align:right;color:' + col + '">'
+            + (spent > 0 ? '₹'+fmt(spent) : '—') + '</td>';
+        }).join('')
+      + '<td style="padding:7px 4px;text-align:right;font-weight:700;color:var(--ac2)">₹' + fmt(total) + '</td>'
+      + '</tr>';
+  });
+
+  html += '</tbody></table></div><div style="height:110px"></div>';
+  el.innerHTML = html;
 }
 
 // ══════════════════════════════════════
@@ -1758,6 +2032,7 @@ function switchTab(t) {
 function openManage() {
   renderManage();
   document.getElementById('urlField').value = URL_;
+  document.getElementById('backendVer').textContent = 'Backend: ' + (S.ver || 'OLD — redeploy Code.gs as a new version');
   document.getElementById('manageOv').classList.add('open');
 }
 
@@ -1821,12 +2096,14 @@ function renderManage() {
 
   // --- BUDGETS ---
   const expMaj = Object.keys(S.categories).filter(m => (S.categories[m]?.type||'expense')==='expense');
+  const curMon = _now.getFullYear()+'-'+String(_now.getMonth()+1).padStart(2,'0');
   document.getElementById('budInputList').innerHTML = expMaj.length
-    ? expMaj.map(m=>`
+    ? '<div style="font-size:11px;color:var(--mt);margin-bottom:10px">Setting budget for current month only. Use Budget tab to set per-month.</div>'
+      + expMaj.map(m=>`
         <div class="budrow">
           <div class="budlbl">${S.categories[m]?.icon||'📦'} ${m}</div>
           <input class="inp" type="number" inputmode="decimal" data-cat="${esc(m)}"
-            placeholder="₹ Budget" value="${S.budgets[m]||''}" style="margin-bottom:0;width:128px"/>
+            placeholder="₹ Budget" value="${getBudgetForMonth(m, curMon)||''}" style="margin-bottom:0;width:128px"/>
         </div>`).join('')
     : `<div style="color:var(--mt);font-size:13px">Add expense categories first</div>`;
 }
@@ -2029,19 +2306,70 @@ async function delPay(id) {
 }
 
 // ── BUDGETS ──
+// Save budgets from the inline budget tab (month-specific)
+function copyBudgetFromPrev() {
+  // Copy previous month's budgets into current month's inputs so user can edit before saving
+  const expMajors = Object.keys(S.categories).filter(m => (S.categories[m]?.type||'expense')==='expense');
+  expMajors.forEach(cat => {
+    const bud = getBudgetForMonth(cat, budgetMonth);
+    const inp = document.querySelector('#budGrid input[data-cat="' + cat + '"]');
+    if (inp && bud > 0) inp.value = bud;
+  });
+  toast('📋 Previous budgets copied — edit and save', 'info');
+}
+
+async function saveMonthBudgets() {
+  const inputs = document.querySelectorAll('#budGrid input[data-cat]');
+  if (!inputs.length) { toast('No categories','info'); return; }
+  const month = budgetMonth;
+  const carryEl = document.getElementById('budCarry');
+  const carry = !!(carryEl && carryEl.checked);
+  const mp = month.split('-').map(Number);
+  const nd = new Date(mp[0], mp[1], 1);
+  const nextKey = nd.getFullYear() + '-' + String(nd.getMonth()+1).padStart(2,'0');
+  let saved = 0;
+  if (!S.budgets[month]) S.budgets[month] = {};
+  try {
+    for (const inp of inputs) {
+      const cat = inp.dataset.cat;
+      const val = parseFloat(inp.value) || 0;
+      const prev = getBudgetForMonth(cat, month);
+      if (val === prev) continue;
+      // This month only: lock the following month at its current value so it does not pick up the change
+      if (!carry && !isExplicitBudget(cat, nextKey)) {
+        const keep = getBudgetForMonth(cat, nextKey);
+        const rp = await API({ action:'setBudget', category:cat, budget:keep, month:nextKey });
+        if (rp.ok) {
+          if (!S.budgets[nextKey]) S.budgets[nextKey] = {};
+          S.budgets[nextKey][cat] = keep;
+        }
+      }
+      const r = await API({ action:'setBudget', category:cat, budget:val, month });
+      if (r.ok) { S.budgets[month][cat] = val; saved++; }
+    }
+  } catch(e) { toast('⚠️ ' + e.message, 'err'); }
+  renderBudGrid();
+  toast(saved > 0 ? '✅ ' + saved + ' budget(s) saved for ' + month : 'No changes', 'ok');
+}
+
+// Save budgets from Manage tab (saves for current month)
 async function saveAllBudgets() {
-  const inputs=document.querySelectorAll('#budInputList input[data-cat]');
+  const inputs = document.querySelectorAll('#budInputList input[data-cat]');
   if (!inputs.length) { toast('No categories to budget','info'); return; }
-  let saved=0;
+  const month = _now.getFullYear()+'-'+String(_now.getMonth()+1).padStart(2,'0');
+  if (!S.budgets[month]) S.budgets[month] = {};
+  let saved = 0;
   for (const inp of inputs) {
-    const cat=inp.dataset.cat, val=parseFloat(inp.value)||0;
-    if (val!==(S.budgets[cat]||0)) {
-      const r=await API({action:'setBudget',category:cat,budget:val});
-      if (r.ok) { S.budgets[cat]=val; saved++; }
+    const cat = inp.dataset.cat;
+    const val = parseFloat(inp.value) || 0;
+    const prev = getBudgetForMonth(cat, month);
+    if (val !== prev) {
+      const r = await API({ action:'setBudget', category:cat, budget:val, month });
+      if (r.ok) { S.budgets[month][cat] = val; saved++; }
     }
   }
   renderBudGrid();
-  toast(saved>0?`✅ ${saved} budget(s) saved`:'No changes','ok');
+  toast(saved > 0 ? '✅ ' + saved + ' budget(s) saved' : 'No changes', 'ok');
 }
 
 function saveUrl() {
@@ -2200,7 +2528,8 @@ async function saveTx() {
     S.transactions.unshift(tx); renderAll();
     document.getElementById('addOv').classList.remove('open');
     if(txType==='expense'){
-      const bud=S.budgets[majorCat]||0;
+      const _now2=new Date(); const _cm=_now2.getFullYear()+'-'+String(_now2.getMonth()+1).padStart(2,'0');
+      const bud=getBudgetForMonth(majorCat,_cm);
       if(bud>0){
         const sp=S.transactions.filter(t=>t.type==='expense'&&t.majorCategory===majorCat&&inMonth(t.date)).reduce((a,t)=>a+t.amount,0);
         if(sp>bud) toast('🚨 Over budget in '+majorCat+'!','err');
