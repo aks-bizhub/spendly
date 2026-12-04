@@ -557,11 +557,22 @@
     <div id="normalFields">
       <div class="wbox" id="budWarn"></div>
       <label class="lbl">Amount (₹)</label>
-      <input class="inp big" id="addAmt" type="number" inputmode="decimal" placeholder="0"/>
+      <input class="inp big" id="addAmt" type="number" inputmode="decimal" placeholder="0" oninput="if(splitOn)updateSplitRemaining()"/>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mt);margin:-6px 0 14px"><input type="checkbox" id="splitChk" onchange="toggleSplit()" style="width:16px;height:16px"/> Split across multiple categories</label>
       <label class="lbl">Date</label>
       <input class="inp" id="addDate" type="date"/>
-      <label class="lbl">Sub Category</label>
-      <select class="inp" id="subSel"><option value="">— Select sub-category —</option></select>
+      <div id="singleCatBox">
+        <label class="lbl">Sub Category</label>
+        <select class="inp" id="subSel"><option value="">— Select sub-category —</option></select>
+      </div>
+      <div id="splitBox" style="display:none">
+        <label class="lbl">Split into categories</label>
+        <div id="splitLines"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 14px">
+          <button type="button" class="mini" onclick="addSplitLine()" style="padding:9px 12px">+ Add line</button>
+          <div id="splitRemain" style="font-size:12px;font-weight:700;text-align:right"></div>
+        </div>
+      </div>
       <label class="lbl">Payment Mode</label>
       <select class="inp" id="paySel"><option value="">— Select —</option></select>
       <label class="lbl">Notes (optional)</label>
@@ -901,6 +912,8 @@ let S = { categories:{}, payments:[], budgets:{}, transactions:[], parties:[], i
 let newPayType = 'bank';    // account type for add-payment form
 let editPayAccType = 'bank'; // account type for edit-payment form
 let trfType = 'bank';       // transfer type
+let splitOn = false;        // split one payment across categories
+let splitLines = [{sub:'',amt:''},{sub:'',amt:''}];
 let txType = 'expense', filterCat = 'all', curTab = 'dash';
 let newMajType = 'expense', editMajType = 'expense';
 let editMajorOld = '', editSubMajor = '', editSubOld = '', editPayId = '';
@@ -2398,6 +2411,10 @@ function openAdd() {
   document.getElementById('budWarn').style.display='none';
   const now=new Date();
   document.getElementById('addDate').value=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+  splitOn = false;
+  document.getElementById('splitChk').checked = false;
+  document.getElementById('singleCatBox').style.display = 'block';
+  document.getElementById('splitBox').style.display = 'none';
   setType('expense');
   setTrfType('bank');
   buildPaySel();
@@ -2426,6 +2443,8 @@ function setType(t) {
     buildTrfSelects();
   } else {
     buildSubSel();
+    splitLines = [{sub:'',amt:''},{sub:'',amt:''}];
+    if (splitOn) renderSplitLines();
   }
 }
 
@@ -2469,6 +2488,119 @@ function checkBudWarn() {
   else { w.style.display='none'; }
 }
 
+// ═══════════════════════ SPLIT ENTRY ═══════════════════════
+function monthKeyOf(dt) { const q = new Date(dt); return q.getFullYear() + '-' + String(q.getMonth()+1).padStart(2,'0'); }
+
+function splitTotals() {
+  const total = parseFloat(document.getElementById('addAmt').value) || 0;
+  const sum = splitLines.reduce((a, l) => a + (parseFloat(l.amt) || 0), 0);
+  return { total: total, sum: sum, rem: Math.round((total - sum) * 100) / 100 };
+}
+
+function updateSplitRemaining() {
+  const el = document.getElementById('splitRemain');
+  if (!el) return;
+  const t = splitTotals();
+  if (!t.total) { el.style.color = 'var(--mt)'; el.textContent = 'Enter total amount above'; return; }
+  if (Math.abs(t.rem) < 0.005) { el.style.color = 'var(--gn)'; el.textContent = '✓ Fully allocated'; }
+  else if (t.rem > 0) { el.style.color = 'var(--yw)'; el.textContent = '₹' + fmt(t.rem) + ' left to allocate'; }
+  else { el.style.color = 'var(--rd)'; el.textContent = '₹' + fmt(-t.rem) + ' over the total'; }
+}
+
+function renderSplitLines() {
+  const opts = document.getElementById('subSel').innerHTML;
+  const el = document.getElementById('splitLines');
+  el.innerHTML = splitLines.map((ln, i) =>
+    '<div style="display:flex;gap:6px;align-items:center;margin-bottom:8px">'
+    + '<select class="inp" style="margin-bottom:0;flex:1;min-width:0;padding:11px 28px 11px 10px;font-size:13px" onchange="splitLines[' + i + '].sub=this.value">' + opts + '</select>'
+    + '<input class="inp" type="number" inputmode="decimal" placeholder="₹" value="' + (ln.amt || '') + '" oninput="splitLines[' + i + '].amt=this.value;updateSplitRemaining()" style="margin-bottom:0;width:92px;flex:none;padding:11px 10px;font-size:13px"/>'
+    + (splitLines.length > 2 ? '<button type="button" onclick="removeSplitLine(' + i + ')" style="background:none;border:1px solid var(--b);border-radius:8px;color:var(--rd);width:32px;height:40px;cursor:pointer;flex:none">✕</button>' : '')
+    + '</div>').join('');
+  Array.from(el.querySelectorAll('select')).forEach((s, i) => { s.value = splitLines[i].sub || ''; });
+  updateSplitRemaining();
+}
+
+function toggleSplit() {
+  splitOn = document.getElementById('splitChk').checked;
+  document.getElementById('singleCatBox').style.display = splitOn ? 'none' : 'block';
+  document.getElementById('splitBox').style.display = splitOn ? 'block' : 'none';
+  document.getElementById('budWarn').style.display = 'none';
+  if (splitOn) {
+    splitLines = [{ sub: document.getElementById('subSel').value, amt: '' }, { sub: '', amt: '' }];
+    renderSplitLines();
+  }
+}
+
+function addSplitLine() {
+  const t = splitTotals();
+  splitLines.push({ sub: '', amt: t.rem > 0 ? String(t.rem) : '' });
+  renderSplitLines();
+}
+
+function removeSplitLine(i) {
+  splitLines.splice(i, 1);
+  renderSplitLines();
+}
+
+function budgetToast(cats, dateISO) {
+  const mk = monthKeyOf(dateISO);
+  const over = [], near = [];
+  Array.from(new Set(cats)).forEach(c => {
+    const bud = getBudgetForMonth(c, mk);
+    if (!(bud > 0)) return;
+    const sp = S.transactions.filter(t => t.type === 'expense' && t.majorCategory === c && monthKeyOf(t.date) === mk)
+      .reduce((a, t) => a + t.amount, 0);
+    if (sp > bud) over.push(c); else if (sp / bud >= 0.8) near.push(c);
+  });
+  if (over.length) toast('🚨 Over budget: ' + over.join(', '), 'err');
+  else if (near.length) toast('⚠️ 80%+ budget used: ' + near.join(', '), 'warn');
+  else toast('✅ Saved', 'ok');
+}
+
+async function saveSplitTx() {
+  const t = splitTotals();
+  if (!(t.total > 0)) { toast('Enter the total amount', 'err'); document.getElementById('addAmt').focus(); return; }
+  const lines = splitLines.map(l => ({ sub: l.sub, amt: parseFloat(l.amt) || 0 }));
+  if (lines.some(l => !l.sub)) { toast('Select a sub-category on every line', 'err'); return; }
+  if (lines.some(l => l.amt <= 0)) { toast('Enter an amount on every line', 'err'); return; }
+  if (Math.abs(t.rem) >= 0.005) {
+    toast('Lines must add up to the total (₹' + fmt(Math.abs(t.rem)) + (t.rem > 0 ? ' left)' : ' over)'), 'err');
+    return;
+  }
+  const payId   = document.getElementById('paySel').value;
+  const payNm   = S.payments.find(p => p.id === payId)?.name || '';
+  const d       = document.getElementById('addDate').value;
+  const dateISO = d ? new Date(d + 'T12:00:00').toISOString() : new Date().toISOString();
+  const userNote = document.getElementById('addNotes').value.trim();
+  const btn = document.getElementById('saveTxBtn');
+  btn.textContent = 'Saving…'; btn.disabled = true;
+  const savedCats = [];
+  try {
+    for (let i = 0; i < lines.length; i++) {
+      const parts = lines[i].sub.split('|||');
+      const note = (userNote ? userNote + ' · ' : '') + 'split ' + (i + 1) + '/' + lines.length;
+      const r = await API({ action:'addTransaction', date:dateISO, type:txType,
+        majorCategory:parts[0], subCategory:parts[1], paymentMode:payNm, amount:lines[i].amt, notes:note });
+      if (!r.ok) throw new Error(r.error || 'Save failed');
+      S.transactions.unshift({ id:r.id, date:dateISO, type:txType, majorCategory:parts[0], subCategory:parts[1],
+        paymentMode:payNm, amount:lines[i].amt, notes:note });
+      savedCats.push(parts[0]);
+    }
+    renderAll();
+    document.getElementById('addOv').classList.remove('open');
+    if (txType === 'expense') budgetToast(savedCats, dateISO); else toast('✅ Saved', 'ok');
+  } catch(e) {
+    if (savedCats.length) {
+      renderAll();
+      document.getElementById('addOv').classList.remove('open');
+      toast('⚠️ Only ' + savedCats.length + ' of ' + lines.length + ' lines saved — check Transactions', 'err');
+    } else {
+      toast('⚠️ ' + e.message, 'err');
+    }
+  }
+  finally { btn.textContent = 'Add Transaction'; btn.disabled = false; }
+}
+
 async function saveTx() {
   // ── TRANSFER ──
   if (txType === 'transfer') {
@@ -2507,6 +2639,7 @@ async function saveTx() {
     return;
   }
   // ── NORMAL expense / income ──
+  if (splitOn) { return saveSplitTx(); }
   const amt=parseFloat(document.getElementById('addAmt').value);
   if (!amt||amt<=0) { document.getElementById('addAmt').focus(); return; }
   const subVal=document.getElementById('subSel').value;
