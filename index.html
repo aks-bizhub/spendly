@@ -1009,6 +1009,10 @@ function applyData(d) {
   S.parties      = d.parties     || [];
   S.investments  = d.investments  || [];
   S.ver          = d.ver || '';
+  // Earlier party payments made by card were saved as 'expense' — reclassify so they are not counted as spending
+  S.transactions.forEach(t => {
+    if (t.type === 'expense' && t.majorCategory === 'Party' && S.parties.some(p => p.name === t.subCategory)) t.type = 'cc-charge';
+  });
   // Normalise budgets: migrate legacy flat { cat:amount } → base month '2000-01'
   // so they are always inherited but never override a month-specific entry
   const raw = d.budgets || {};
@@ -1139,19 +1143,20 @@ function renderTxList() {
     const isTransfer = tx.type === 'transfer-out';
     const isCCPay    = tx.type === 'cc-payment';
     const isIncome   = tx.type === 'income';
+    const isCCCharge = tx.type === 'cc-charge';
     const isSpecial  = isTransfer || isCCPay;
 
     const cat  = S.categories[tx.majorCategory];
-    const col  = isTransfer ? '#00d4ff' : isCCPay ? '#ff8c42' : cat?.color || '#94a3b8';
-    const ico  = isTransfer ? '⇄' : isCCPay ? '💳' : isIncome ? '💰' : (cat?.icon || '📦');
+    const col  = isTransfer ? '#00d4ff' : isCCPay ? '#ff8c42' : isCCCharge ? '#ffbe3d' : cat?.color || '#94a3b8';
+    const ico  = isTransfer ? '⇄' : isCCPay ? '💳' : isCCCharge ? '🤝' : isIncome ? '💰' : (cat?.icon || '📦');
     const sign = isIncome ? '+' : '-';
-    const cls  = isIncome ? 'cg' : isTransfer ? 'cy' : 'cr';
+    const cls  = isIncome ? 'cg' : (isTransfer || isCCCharge) ? 'cy' : 'cr';
     const pm   = S.payments.find(p => p.name === tx.paymentMode);
 
     // Build subtitle
     let sub = '';
-    if (isTransfer || isCCPay) {
-      sub = (isTransfer ? '⇄ Transfer' : '💳 CC Payment')
+    if (isTransfer || isCCPay || isCCCharge) {
+      sub = (isTransfer ? '⇄ Transfer' : isCCCharge ? '🤝 Lent via card' : '💳 CC Payment')
           + (tx.paymentMode ? ' · ' + tx.paymentMode : '')
           + ' · ' + fmtD(tx.date);
     } else {
@@ -2785,7 +2790,7 @@ function getPrevCycle(billDay) {
 
 function ccTxsInRange(pm, from, to) {
   return S.transactions.filter(t => {
-    if (t.type !== 'expense') return false;
+    if (t.type !== 'expense' && t.type !== 'cc-charge') return false;
     if (t.paymentMode !== pm.name && t.paymentMode !== pm.id) return false;
     const d = new Date(t.date);
     return d >= from && d <= to;
@@ -3417,12 +3422,12 @@ function renderStatement() {
 
   // Compute totals
   const credits = txs.filter(t=>t.type==='income'||t.type==='transfer-in').reduce((a,t)=>a+t.amount,0);
-  const debits  = txs.filter(t=>t.type==='expense'||t.type==='transfer-out'||t.type==='cc-payment').reduce((a,t)=>a+t.amount,0);
+  const debits  = txs.filter(t=>t.type==='expense'||t.type==='transfer-out'||t.type==='cc-payment'||t.type==='cc-charge').reduce((a,t)=>a+t.amount,0);
   const netFlow = credits - debits;
 
-  const typeIcon = { income:'💰', expense:'📤', 'transfer-out':'⇄', 'transfer-in':'⇄', 'cc-payment':'💳' };
-  const typeColor= { income:'var(--gn)', expense:'var(--ac2)', 'transfer-out':'var(--yw)', 'transfer-in':'var(--yw)', 'cc-payment':'#ff8c42' };
-  const typeSign = { income:'+', expense:'-', 'transfer-out':'-', 'transfer-in':'+', 'cc-payment':'-' };
+  const typeIcon = { income:'💰', expense:'📤', 'transfer-out':'⇄', 'transfer-in':'⇄', 'cc-payment':'💳', 'cc-charge':'🤝' };
+  const typeColor= { income:'var(--gn)', expense:'var(--ac2)', 'transfer-out':'var(--yw)', 'transfer-in':'var(--yw)', 'cc-payment':'#ff8c42', 'cc-charge':'var(--yw)' };
+  const typeSign = { income:'+', expense:'-', 'transfer-out':'-', 'transfer-in':'+', 'cc-payment':'-', 'cc-charge':'-' };
 
   let html = `<div class="stmt-summary">
     <div class="stmt-sum-cell"><div class="stmt-sum-lbl">Credits</div><div class="stmt-sum-val cg">₹${fmt(credits)}</div></div>
@@ -3443,6 +3448,7 @@ function renderStatement() {
                 : t.type==='expense' ? (t.subCategory||t.majorCategory||'Expense')
                 : t.type==='transfer-out' ? 'Transfer Out'+(t.notes?' · '+t.notes:'')
                 : t.type==='transfer-in'  ? 'Transfer In'+(t.notes?' · '+t.notes:'')
+                : t.type==='cc-charge'    ? 'Lent: '+(t.subCategory||'Party')
                 : 'CC Payment'+(t.notes?' · '+t.notes:'');
       return `<div class="stmt-row">
         <div class="stmt-ico">${cat?.icon||ico}</div>
@@ -3631,8 +3637,8 @@ async function addPartyEntry() {
       const txNote    = note ? `${partyName} — ${note}` : partyName;
 
       if (ptyEntryType === 'gave') {
-        // I gave money → debit from my account (expense/transfer-out)
-        const txType = pm.accType === 'cc' ? 'expense' : 'transfer-out';
+        // I gave money → debit my account. On a card it is a charge that raises outstanding but is NOT an expense
+        const txType = pm.accType === 'cc' ? 'cc-charge' : 'transfer-out';
         const r2 = await API({
           action:'addTransaction', date:dateISO,
           type:txType,
