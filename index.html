@@ -574,7 +574,8 @@
         </div>
       </div>
       <label class="lbl">Payment Mode</label>
-      <select class="inp" id="paySel"><option value="">— Select —</option></select>
+      <select class="inp" id="paySel" onchange="updatePayHint()"><option value="">— Select —</option></select>
+      <div id="payHint" style="display:none;font-size:11px;color:#a5d6a7;margin:-8px 0 14px">💳 Credited to the card — reduces its outstanding (cashback, reward redemption)</div>
       <label class="lbl">Notes (optional)</label>
       <input class="inp" id="addNotes" placeholder="e.g. monthly grocery run"/>
     </div>
@@ -883,6 +884,7 @@
       <input class="inp" id="invEntryDate" type="date"/>
       <label class="lbl">Notes</label>
       <input class="inp" id="invEntryNote" placeholder="e.g. SIP, lumpsum, bonus"/>
+      <label id="invCloseBox" style="display:none;align-items:center;gap:8px;font-size:12px;color:var(--mt);margin:-4px 0 12px"><input type="checkbox" id="invCloseChk" style="width:16px;height:16px"/> Fully redeemed — close this investment (use for a loss)</label>
       <button class="sbtn" onclick="addInvEntry()">Add Entry</button>
     </div>
 
@@ -2450,7 +2452,15 @@ function setType(t) {
     buildSubSel();
     splitLines = [{sub:'',amt:''},{sub:'',amt:''}];
     if (splitOn) renderSplitLines();
+    updatePayHint();
   }
+}
+
+function updatePayHint() {
+  const hint = document.getElementById('payHint');
+  if (!hint) return;
+  const pm = S.payments.find(p => p.id === document.getElementById('paySel').value);
+  hint.style.display = (txType === 'income' && pm && pm.accType === 'cc') ? 'block' : 'none';
 }
 
 function buildSubSel() {
@@ -2800,7 +2810,7 @@ function ccTxsInRange(pm, from, to) {
 function ccPaymentsInRange(pm, from, to) {
   return S.transactions.filter(t => {
     // Accept transfer-in (payment received on CC) or cc-payment recorded directly on CC
-    if (t.type !== 'cc-payment' && t.type !== 'transfer-in') return false;
+    if (t.type !== 'cc-payment' && t.type !== 'transfer-in' && t.type !== 'income') return false; // income on a card = cashback / reward credit
     // Match by name or id — payment on CC account
     if (t.paymentMode !== pm.name && t.paymentMode !== pm.id) return false;
     const d = new Date(t.date);
@@ -2810,7 +2820,7 @@ function ccPaymentsInRange(pm, from, to) {
 
 function totalCCPaidEver(pm) {
   return S.transactions.filter(t =>
-    (t.type === 'transfer-in' || t.type === 'cc-payment') &&
+    (t.type === 'transfer-in' || t.type === 'cc-payment' || t.type === 'income') &&
     (t.paymentMode === pm.name || t.paymentMode === pm.id)
   ).reduce((a,t) => a+t.amount, 0);
 }
@@ -2842,7 +2852,6 @@ function renderAccounts() {
 
     // Current cycle spend (running, no payment expected yet)
     const curSpent  = ccTxsInRange(pm, cycleStart, now).reduce((s,t)=>s+t.amount,0);
-    totalCurCycle  += curSpent;
 
     // Prev cycle: payments made in the window BETWEEN prev cycle end and current cycle end
     // (this is the payment due window for the prev bill)
@@ -2850,6 +2859,9 @@ function renderAccounts() {
     const prevPaidAmt = ccPaymentsInRange(pm, prevEnd, cycleEnd);
     const prevUnpaid  = Math.max(0, prevSpent - prevPaidAmt);
     totalPrevUnpaid  += prevUnpaid;
+    // Credit beyond the previous bill (cashback, rewards, extra payment) reduces this cycle's outstanding
+    const creditExtra = Math.max(0, prevPaidAmt - prevSpent);
+    totalCurCycle    += Math.max(0, curSpent - creditExtra);
   });
   const totalCCDue  = totalCurCycle + totalPrevUnpaid;
   const totalLimit  = ccCards.reduce((a,p) => a+(parseFloat(p.ccLimit)||0), 0);
@@ -2932,7 +2944,10 @@ function renderAccounts() {
     const prevBalance= Math.max(0, prevSpent - prevPaid);
 
     // Total outstanding = current cycle + unpaid prev bill
-    const totalOutstanding = curSpent + prevBalance;
+    // Credit beyond the previous bill (cashback, rewards, extra payment) is applied to the current cycle
+    const credit = Math.max(0, prevPaid - prevSpent);
+    const curNet = Math.max(0, curSpent - credit);
+    const totalOutstanding = curNet + prevBalance;
     const avail    = limit > 0 ? limit - totalOutstanding : null;
     const usePct   = limit > 0 ? Math.min((totalOutstanding/limit)*100, 100) : 0;
 
@@ -3007,13 +3022,14 @@ function renderAccounts() {
         + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">'
           + '<div>'
             + '<div style="font-size:9px;text-transform:uppercase;letter-spacing:1px;color:rgba(255,255,255,.5);margin-bottom:3px">Current Cycle</div>'
-            + '<div style="font-family:Syne,sans-serif;font-size:20px;font-weight:800;color:#ff8a80">₹' + fmt(curSpent) + '</div>'
+            + '<div style="font-family:Syne,sans-serif;font-size:20px;font-weight:800;color:#ff8a80">₹' + fmt(curNet) + '</div>'
           + '</div>'
           + '<div>'
             + '<div style="font-size:9px;text-transform:uppercase;letter-spacing:1px;color:rgba(255,255,255,.5);margin-bottom:3px">Total Outstanding</div>'
             + '<div style="font-family:Syne,sans-serif;font-size:20px;font-weight:800;color:' + (totalOutstanding > 0 ? '#ff5252' : '#a5d6a7') + '">₹' + fmt(totalOutstanding) + '</div>'
           + '</div>'
         + '</div>'
+        + (credit > 0 ? '<div style="font-size:10px;color:#a5d6a7;margin:-4px 0 8px">Includes ₹' + fmt(credit) + ' credit applied (cashback / extra payment)</div>' : '')
         + ccBarHtml
         + '<div class="acc-row">'
           + '<div class="acc-stat"><div class="acc-stat-lbl">Billing Cycle</div><div style="font-size:11px;font-weight:600;margin-top:2px">' + cycleStr + '</div></div>'
@@ -3073,6 +3089,8 @@ function setInvEntry(t) {
   invEntryType = t;
   document.getElementById('invEntryBuy').className  = 'type-tog' + (t==='buy'  ? ' on' : '');
   document.getElementById('invEntrySell').className = 'type-tog' + (t==='sell' ? ' on' : '');
+  document.getElementById('invCloseBox').style.display = t==='sell' ? 'flex' : 'none';
+  document.getElementById('invCloseChk').checked = false;
 }
 
 // ── Person select toggle ──
@@ -3098,23 +3116,27 @@ function renderInvestments() {
 
   const filtered = invPersonFilter==='all' ? S.investments : S.investments.filter(i=>(i.person||'Self')===invPersonFilter);
 
-  // Totals
-  const totalInv    = filtered.reduce((a,i) => a + totalInvested(i), 0);
-  const totalCurr   = filtered.reduce((a,i) => a + (parseFloat(i.currentValue)||totalInvested(i)), 0);
-  const totalPL     = totalCurr - totalInv;
-  const plPct       = totalInv>0 ? ((totalPL/totalInv)*100).toFixed(1) : 0;
-  const plCol       = totalPL>0?'var(--gn)':totalPL<0?'var(--rd)':'var(--mt)';
+  // Totals — gain/loss = value still held + money taken out - money put in
+  const allSt     = filtered.map(invStats);
+  const totalBuys  = allSt.reduce((a, x) => a + x.buys, 0);
+  const totalSells = allSt.reduce((a, x) => a + x.sells, 0);
+  const totalHold  = allSt.reduce((a, x) => a + x.holding, 0);
+  const totalPL    = allSt.reduce((a, x) => a + x.pl, 0);
+  const plPct      = totalBuys > 0 ? ((totalPL / totalBuys) * 100).toFixed(1) : '0.0';
+  const plCol      = totalPL > 0 ? 'var(--gn)' : totalPL < 0 ? 'var(--rd)' : 'var(--mt)';
+  const plSgnT     = totalPL > 0 ? '+' : totalPL < 0 ? '-' : '';
+  const sumLbl = 'font-size:9px;color:var(--mt);margin-bottom:2px';
+  const sumVal = 'font-family:Syne,sans-serif;font-weight:800;font-size:14px;line-height:1.25;overflow-wrap:anywhere';
 
-  let html = `<div class="inv-summary">
-    <div style="font-size:10px;text-transform:uppercase;letter-spacing:1.4px;color:var(--mt);margin-bottom:4px">Portfolio${invPersonFilter!=='all'?' · '+invPersonFilter:''}</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px">
-      <div><div style="font-size:9px;color:var(--mt);margin-bottom:2px">Invested</div><div style="font-family:'Syne',sans-serif;font-weight:800;font-size:16px">₹${fmt(totalInv)}</div></div>
-      <div><div style="font-size:9px;color:var(--mt);margin-bottom:2px">Current</div><div style="font-family:'Syne',sans-serif;font-weight:800;font-size:16px">₹${fmt(totalCurr)}</div></div>
-      <div><div style="font-size:9px;color:var(--mt);margin-bottom:2px">P&L</div>
-        <div style="font-family:'Syne',sans-serif;font-weight:800;font-size:16px;color:${plCol}">${totalPL>=0?'+':''}₹${fmt(totalPL)}<span style="font-size:10px;font-weight:500"> (${plPct}%)</span></div>
-      </div>
-    </div>
-  </div>`;
+  let html = '<div class="inv-summary">'
+    + '<div style="font-size:10px;text-transform:uppercase;letter-spacing:1.4px;color:var(--mt);margin-bottom:4px">Portfolio' + (invPersonFilter !== 'all' ? ' · ' + invPersonFilter : '') + '</div>'
+    + '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 8px;margin-top:8px">'
+      + '<div><div style="' + sumLbl + '">Invested</div><div style="' + sumVal + '">₹' + fmt(totalBuys) + '</div></div>'
+      + '<div><div style="' + sumLbl + '">Current value</div><div style="' + sumVal + '">₹' + fmt(totalHold) + '</div></div>'
+      + '<div><div style="' + sumLbl + '">Redeemed</div><div style="' + sumVal + '">₹' + fmt(totalSells) + '</div></div>'
+      + '<div><div style="' + sumLbl + '">Gain / Loss</div><div style="' + sumVal + ';color:' + plCol + '">' + plSgnT + '₹' + fmt(Math.abs(totalPL)) + '<span style="font-size:10px;font-weight:500"> (' + plSgnT + Math.abs(plPct) + '%)</span></div></div>'
+    + '</div>'
+  + '</div>';
 
   // Group by person
   const byPerson = {};
@@ -3122,13 +3144,12 @@ function renderInvestments() {
 
   Object.entries(byPerson).forEach(([person, invs]) => {
     if(invPersonFilter==='all') html += `<div class="inv-person-hd">👤 ${person}</div>`;
-    invs.sort((a,b)=>totalInvested(b)-totalInvested(a)).forEach(inv => {
-      const invested = totalInvested(inv);
-      const curVal   = parseFloat(inv.currentValue) || invested;
-      const pl       = curVal - invested;
-      const plPct2   = invested>0 ? ((pl/invested)*100).toFixed(1) : 0;
+    invs.sort((a,b)=>invStats(b).buys-invStats(a).buys).forEach(inv => {
+      const st       = invStats(inv);
+      const pl       = st.pl;
+      const plPct2   = Math.abs(st.pct).toFixed(1);
       const plCls    = pl>0?'pos':pl<0?'neg':'neu';
-      const plSign   = pl>=0?'+':'';
+      const plSign   = pl>0?'+':pl<0?'-':'';
       const bank     = S.payments.find(p=>p.id===inv.bankId);
       const color    = INV_COLORS[inv.type]||'#94a3b8';
       // FD maturity warning
@@ -3143,11 +3164,12 @@ function renderInvestments() {
           <div class="inv-ico" style="background:${color}22">${INV_ICONS[inv.type]||'💼'}</div>
           <div class="inv-info">
             <div class="inv-nm">${inv.name}</div>
-            <div class="inv-meta">${inv.type}${bank?' · '+bank.icon+' '+bank.name:''} · ${inv.entries?.length||0} entries</div>
+            <div class="inv-meta">${inv.type}${bank?' · '+bank.icon+' '+bank.name:''} · ${inv.entries?.length||0} entries${st.closed?' · Closed':''}</div>
             ${matWarn}
           </div>
           <div class="inv-right">
-            <div class="inv-val" style="color:${color}">₹${fmt(curVal)}</div>
+            <div class="inv-val" style="color:${color}">₹${fmt(st.closed ? st.sells : st.holding)}</div>
+            ${st.closed ? '<div style="font-size:9px;color:var(--mt)">redeemed</div>' : ''}
             <div class="inv-pl ${plCls}">${plSign}${plPct2}% (${plSign}₹${fmt(Math.abs(pl))})</div>
           </div>
         </div>
@@ -3161,6 +3183,19 @@ function renderInvestments() {
 function setInvPersonFilter(p) {
   invPersonFilter = p;
   renderInvestments();
+}
+
+function invStats(inv) {
+  const entries = inv.entries || [];
+  const buys  = entries.filter(e => e.entryType === 'buy').reduce((a, e) => a + e.amount, 0);
+  const sells = entries.filter(e => e.entryType === 'sell').reduce((a, e) => a + e.amount, 0);
+  const raw = String(inv.currentValue === undefined || inv.currentValue === null ? '' : inv.currentValue).trim();
+  const cv  = raw === '' ? NaN : parseFloat(raw);
+  // Value still held: what you entered, else whatever is left at cost (0 once fully redeemed)
+  const holding = isNaN(cv) ? Math.max(0, buys - sells) : cv;
+  const pl = holding + sells - buys;   // total gain/loss = still held + taken out - put in
+  return { buys: buys, sells: sells, holding: holding, pl: pl,
+           pct: buys > 0 ? (pl / buys) * 100 : 0, closed: buys > 0 && holding <= 0 };
 }
 
 function totalInvested(inv) {
@@ -3237,28 +3272,20 @@ function renderInvEntries() {
   const inv = S.investments.find(i=>i.id===curInvId);
   if (!inv) return;
   const sorted = [...(inv.entries||[])].sort((a,b)=>new Date(b.date)-new Date(a.date));
-  const totalBuy  = inv.entries.filter(e=>e.entryType==='buy').reduce((a,e)=>a+e.amount,0);
-  const totalSell = inv.entries.filter(e=>e.entryType==='sell').reduce((a,e)=>a+e.amount,0);
-  const net = totalBuy - totalSell;
-  const curVal = parseFloat(inv.currentValue)||net;
-  const pl = curVal - net;
-  const plCol = pl>0?'var(--gn)':pl<0?'var(--rd)':'var(--mt)';
+  const st = invStats(inv);
+  const plCol = st.pl > 0 ? 'var(--gn)' : st.pl < 0 ? 'var(--rd)' : 'var(--mt)';
+  const plSg  = st.pl > 0 ? '+' : st.pl < 0 ? '-' : '';
+  const cell = (lbl, val, col) => '<div style="background:var(--s2);border-radius:10px;padding:10px;text-align:center;min-width:0">'
+    + '<div style="font-size:9px;color:var(--mt);margin-bottom:3px">' + lbl + '</div>'
+    + '<div style="font-family:Syne,sans-serif;font-size:13px;font-weight:800;overflow-wrap:anywhere;color:' + (col || 'var(--tx)') + '">' + val + '</div></div>';
 
   const el = document.getElementById('invEntryList');
-  el.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:12px">
-    <div style="background:var(--s2);border-radius:10px;padding:10px;text-align:center">
-      <div style="font-size:9px;color:var(--mt);margin-bottom:3px">Invested</div>
-      <div style="font-family:'Syne',sans-serif;font-size:14px;font-weight:800">₹${fmt(net)}</div>
-    </div>
-    <div style="background:var(--s2);border-radius:10px;padding:10px;text-align:center">
-      <div style="font-size:9px;color:var(--mt);margin-bottom:3px">Current</div>
-      <div style="font-family:'Syne',sans-serif;font-size:14px;font-weight:800">₹${fmt(curVal)}</div>
-    </div>
-    <div style="background:var(--s2);border-radius:10px;padding:10px;text-align:center">
-      <div style="font-size:9px;color:var(--mt);margin-bottom:3px">P&L</div>
-      <div style="font-family:'Syne',sans-serif;font-size:14px;font-weight:800;color:${plCol}">${pl>=0?'+':''}₹${fmt(pl)}</div>
-    </div>
-  </div>`
+  el.innerHTML = '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px">'
+    + cell('Invested', '₹' + fmt(st.buys))
+    + cell('Redeemed', '₹' + fmt(st.sells))
+    + cell(st.closed ? 'Value held (closed)' : 'Current value', '₹' + fmt(st.holding))
+    + cell(st.closed ? 'Realised gain / loss' : 'Gain / Loss', plSg + '₹' + fmt(Math.abs(st.pl)) + ' (' + plSg + Math.abs(st.pct).toFixed(1) + '%)', plCol)
+  + '</div>'
   + (sorted.length ? '<div style="background:var(--s1);border:1px solid var(--b);border-radius:14px;overflow:hidden">'
     + sorted.map((e,i)=>{
         const isBuy = e.entryType==='buy';
@@ -3321,6 +3348,28 @@ async function addInvEntry() {
       }
     }
 
+    // Close the investment on full redemption; re-open it if money is put back in
+    let closeNow = false;
+    const cvTxt = String(inv.currentValue === undefined || inv.currentValue === null ? '' : inv.currentValue).trim();
+    if (invEntryType === 'sell') {
+      const bu = inv.entries.filter(e => e.entryType === 'buy');
+      const se = inv.entries.filter(e => e.entryType === 'sell');
+      const buys = bu.reduce((a, e) => a + e.amount, 0);
+      const sells = se.reduce((a, e) => a + e.amount, 0);
+      const tracksUnits = bu.some(e => e.units > 0);
+      const unitsLeft = bu.reduce((a, e) => a + (e.units || 0), 0) - se.reduce((a, e) => a + (e.units || 0), 0);
+      const ticked = !!document.getElementById('invCloseChk').checked;
+      closeNow = ticked || (sells >= buys && !(tracksUnits && unitsLeft > 0.0001));
+    } else if (cvTxt !== '' && parseFloat(cvTxt) === 0) {
+      await API({ action:'updateInvValue', invId:curInvId, currentValue:'' });
+      inv.currentValue = '';
+    }
+    if (closeNow) {
+      await API({ action:'updateInvValue', invId:curInvId, currentValue:'0' });
+      inv.currentValue = '0';
+    }
+    document.getElementById('invCloseChk').checked = false;
+
     document.getElementById('invEntryAmt').value='';
     document.getElementById('invEntryNote').value='';
     renderInvEntries();
@@ -3329,7 +3378,11 @@ async function addInvEntry() {
     if (curTab==='acc') renderAccounts(); // refresh bank balance if on accounts tab
 
     const bankMsg = bankPm ? ` · ₹${fmt(amt)} ${invEntryType==='buy'?'debited from':'credited to'} ${bankPm.name}` : '';
-    toast((invEntryType==='buy'?'✅ Invested':'✅ Redeemed') + bankMsg, 'ok');
+    const stNow = invStats(inv);
+    const head = invEntryType === 'buy' ? '✅ Invested'
+      : closeNow ? '✅ Closed — ' + (stNow.pl >= 0 ? 'gain ' : 'loss ') + '₹' + fmt(Math.abs(stNow.pl))
+      : '✅ Redeemed';
+    toast(head + bankMsg, 'ok');
   } catch(e) { toast('⚠️ '+e.message,'err'); }
 }
 
