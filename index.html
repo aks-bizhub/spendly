@@ -3154,7 +3154,7 @@ function renderInvestments() {
       const color    = INV_COLORS[inv.type]||'#94a3b8';
       // FD maturity warning
       let matWarn = '';
-      if(inv.type==='FD' && inv.maturity) {
+      if(inv.type==='FD' && inv.maturity && !st.closed) {
         const daysLeft = Math.ceil((new Date(inv.maturity)-new Date())/(1000*60*60*24));
         if(daysLeft<=30 && daysLeft>=0) matWarn=`<div style="font-size:10px;color:var(--yw);margin-top:3px">⚠️ Matures in ${daysLeft}d</div>`;
         else if(daysLeft<0) matWarn=`<div style="font-size:10px;color:var(--rd);margin-top:3px">🚨 Matured ${-daysLeft}d ago</div>`;
@@ -3168,8 +3168,8 @@ function renderInvestments() {
             ${matWarn}
           </div>
           <div class="inv-right">
-            <div class="inv-val" style="color:${color}">₹${fmt(st.closed ? st.sells : st.holding)}</div>
-            ${st.closed ? '<div style="font-size:9px;color:var(--mt)">redeemed</div>' : ''}
+            ${st.closed ? '<div class="inv-val" style="color:var(--mt);font-size:13px">Closed</div>' : '<div class="inv-val" style="color:' + color + '">₹' + fmt(st.holding) + '</div>'}
+
             <div class="inv-pl ${plCls}">${plSign}${plPct2}% (${plSign}₹${fmt(Math.abs(pl))})</div>
           </div>
         </div>
